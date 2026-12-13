@@ -34,7 +34,7 @@ $(STATLIB):
 	# c-blosc (blosc-src) compiles its own Win32 pthread emulation, whose global
 	# pthread_create and pthread_cond_* would clash with MinGW's winpthreads (used by
 	# other C dependencies, such as aws-lc). Make them local to blosc's object file.
-	objcopy $(foreach s,$(BLOSC_PTHREAD_SYMBOLS),--localize-symbol=$(s)) $(STATLIB)
+	cd $(LIBDIR) && objcopy $(foreach s,$(BLOSC_PTHREAD_SYMBOLS),--localize-symbol=$(s)) libpizzarr.a
 
 	# Always clean up CARGOTMP
 	rm -Rf $(CARGOTMP);
