@@ -12,9 +12,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [baseline, no-allow-multiple]
+        variant: [fix-icechunk, fix-default]
     env:
-      PIZZARR_FEATURES: s3,gcs,icechunk
+      PIZZARR_FEATURES: ${{ matrix.variant == 'fix-icechunk' && 's3,gcs,icechunk' || 's3,gcs' }}
       NOT_CRAN: true
     defaults:
       run:
@@ -27,16 +27,6 @@ jobs:
           use-public-rspm: true
       - name: R dependencies
         run: Rscript -e 'options(repos = c(CRAN = "https://cloud.r-project.org")); install.packages(c("jsonlite", "R6", "qs2", "stringr", "memoise"))'
-      - name: Apply link variant
-        run: |
-          f=src/Makevars.win.in
-          case "${{ matrix.variant }}" in
-            no-allow-multiple|both) sed -i 's/ -Wl,--allow-multiple-definition//' $f ;;
-          esac
-          case "${{ matrix.variant }}" in
-            extra-libs|both) sed -i 's/-lntdll -lstdc++/-lntdll -lcrypt32 -lsecur32 -lncrypt -lkernel32 -lole32 -loleaut32 -lpsapi -lstdc++/' $f ;;
-          esac
-          grep '^PKG_LIBS' $f
       - name: Install without load test
         run: |
           mkdir -p lib
@@ -55,6 +45,9 @@ jobs:
           ls -la $dll || exit 0
           objdump -p $dll | grep 'DLL Name' | sort -u
           echo "--- TLS / init sections"; objdump -h $dll | grep -E '\.tls|\.CRT|\.ctors|\.init' || true
+      - name: Install with load test (as R CMD check does)
+        if: always()
+        run: mkdir -p lib2 && R CMD INSTALL --no-multiarch -l lib2 . 2>&1 | tail -12 ; mkdir -p lib2
       - name: Load (exit codes)
         if: always()
         shell: pwsh
