@@ -26,7 +26,7 @@ jobs:
           r-version: release
           use-public-rspm: true
       - name: R dependencies
-        run: Rscript -e 'install.packages(c("jsonlite", "R6", "qs2", "stringr", "memoise"))'
+        run: Rscript -e 'options(repos = c(CRAN = "https://cloud.r-project.org")); install.packages(c("jsonlite", "R6", "qs2", "stringr", "memoise"))'
       - name: Apply link variant
         run: |
           f=src/Makevars.win.in
