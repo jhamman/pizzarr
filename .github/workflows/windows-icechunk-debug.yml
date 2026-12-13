@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [baseline, no-allow-multiple, extra-libs, both]
+        variant: [baseline, no-allow-multiple]
     env:
       PIZZARR_FEATURES: s3,gcs,icechunk
       NOT_CRAN: true
@@ -43,7 +43,8 @@ jobs:
           R CMD INSTALL --no-test-load --no-multiarch -l lib . > install.log 2>&1 || { echo "INSTALL FAILED"; }
           grep -E 'native-static-libs|^gcc .*-shared' install.log || true
           echo "--- duplicate symbols (unique, first 60)"
-          grep -o -E 'multiple definition of `[^'"'"']+' install.log | sort -u | head -60 || true
+          grep -E 'multiple definition of' install.log | sed -E 's/^.*\/(lib[a-z_0-9]+\.a)\(([^)]*)\).*multiple definition of `([^'"'"']+).*first defined here.*$/\1(\2) \3/' | head -20 || true
+          grep -E -A1 'multiple definition of' install.log | head -16 || true
           grep -c 'multiple definition' install.log || true
           echo "--- install.log tail"; tail -15 install.log
       - name: DLL imports
@@ -54,17 +55,26 @@ jobs:
           ls -la $dll || exit 0
           objdump -p $dll | grep 'DLL Name' | sort -u
           echo "--- TLS / init sections"; objdump -h $dll | grep -E '\.tls|\.CRT|\.ctors|\.init' || true
-      - name: Load
+      - name: Load (exit codes)
         if: always()
+        shell: pwsh
         run: |
-          Rscript -e 'dyn.load("lib/pizzarr/libs/x64/pizzarr.dll"); cat("DYN.LOAD OK\n")'; code=$?
-          printf 'exit=%d (0x%X)\n' $code $code
-          Rscript -e 'library(pizzarr, lib.loc = "lib"); cat("LIBRARY OK\n")'; code=$?
-          printf 'exit=%d (0x%X)\n' $code $code
-      - name: Backtrace
+          $dll = "lib/pizzarr/libs/x64/pizzarr.dll"
+          function Try-R($label, $expr) {
+            & Rscript --vanilla -e $expr 2>&1 | Write-Output
+            "{0}: exit={1} (0x{1:X8})" -f $label, $LASTEXITCODE
+          }
+          Try-R "dyn.load" "dyn.load('$dll'); cat('LOADED\n')"
+          Try-R "dyn.load+unload" "dyn.load('$dll'); dyn.unload('$dll'); cat('UNLOADED\n')"
+          Try-R "dyn.load+quick-exit" "dyn.load('$dll'); cat('LOADED\n'); quit(save='no', runLast=FALSE)"
+          Try-R "library" "library(pizzarr, lib.loc='lib'); cat('LIBRARY OK\n')"
+      - name: Stack trace (cdb)
         if: always()
+        shell: pwsh
         run: |
-          export PATH="/c/rtools45/x86_64-w64-mingw32.static.posix/bin:/c/rtools45/usr/bin:/c/rtools45/mingw64/bin:$PATH"
-          which gdb || { echo "no gdb"; exit 0; }
-          rterm="$(Rscript -e 'cat(file.path(R.home("bin"), "Rterm.exe"))')"
-          gdb -batch -ex run -ex bt -ex 'info sharedlibrary' --args "$rterm" --vanilla -e 'dyn.load("lib/pizzarr/libs/x64/pizzarr.dll")' 2>&1 | tail -60
+          $cdb = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue
+          if (-not $cdb) { "no cdb"; exit 0 }
+          $rterm = Join-Path (Rscript -e "cat(R.home('bin'))") "Rterm.exe"
+          $expr = "dyn.load('lib/pizzarr/libs/x64/pizzarr.dll'); cat('LOADED\n')"
+          & $cdb.FullName -lines -G -c "sxe av; sxe c0000409; g; .lastevent; kn 40; lm; q" $rterm --vanilla -e $expr 2>&1 | Select-Object -Last 120
+          exit 0
