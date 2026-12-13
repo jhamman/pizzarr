@@ -37,6 +37,9 @@ jobs:
           grep -E -A1 'multiple definition of' install.log | head -16 || true
           grep -c 'multiple definition' install.log || true
           echo "--- install.log tail"; tail -15 install.log
+          export PATH="/c/rtools45/x86_64-w64-mingw32.static.posix/bin:$PATH"
+          a=$(ls src/rust/target/x86_64-pc-windows-gnu/release/libpizzarr.a 2>/dev/null || true)
+          [ -n "$a" ] && nm -A "$a" 2>/dev/null | grep -E ' [TtU] pthread_(create|cond_wait)$' | head || true
       - name: DLL imports
         if: always()
         run: |
