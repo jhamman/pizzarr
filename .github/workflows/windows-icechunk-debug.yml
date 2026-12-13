@@ -1,0 +1,70 @@
+# Temporary: diagnose the Windows load failure with the icechunk feature. Not for merging.
+on:
+  push:
+    branches: ['debug/**']
+  workflow_dispatch:
+
+name: windows-icechunk-debug
+
+jobs:
+  load:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, no-allow-multiple, extra-libs, both]
+    env:
+      PIZZARR_FEATURES: s3,gcs,icechunk
+      NOT_CRAN: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: release
+          use-public-rspm: true
+      - name: R dependencies
+        run: Rscript -e 'install.packages(c("jsonlite", "R6", "qs2", "stringr", "memoise"))'
+      - name: Apply link variant
+        run: |
+          f=src/Makevars.win.in
+          case "${{ matrix.variant }}" in
+            no-allow-multiple|both) sed -i 's/ -Wl,--allow-multiple-definition//' $f ;;
+          esac
+          case "${{ matrix.variant }}" in
+            extra-libs|both) sed -i 's/-lntdll -lstdc++/-lntdll -lcrypt32 -lsecur32 -lncrypt -lkernel32 -lole32 -loleaut32 -lpsapi -lstdc++/' $f ;;
+          esac
+          grep '^PKG_LIBS' $f
+      - name: Install without load test
+        run: |
+          mkdir -p lib
+          R CMD INSTALL --no-test-load --no-multiarch -l lib . > install.log 2>&1 || { echo "INSTALL FAILED"; }
+          grep -E 'native-static-libs|^gcc .*-shared' install.log || true
+          echo "--- duplicate symbols (unique, first 60)"
+          grep -o -E 'multiple definition of `[^'"'"']+' install.log | sort -u | head -60 || true
+          grep -c 'multiple definition' install.log || true
+          echo "--- install.log tail"; tail -15 install.log
+      - name: DLL imports
+        if: always()
+        run: |
+          export PATH="/c/rtools45/x86_64-w64-mingw32.static.posix/bin:/c/rtools45/usr/bin:$PATH"
+          dll=lib/pizzarr/libs/x64/pizzarr.dll
+          ls -la $dll || exit 0
+          objdump -p $dll | grep 'DLL Name' | sort -u
+          echo "--- TLS / init sections"; objdump -h $dll | grep -E '\.tls|\.CRT|\.ctors|\.init' || true
+      - name: Load
+        if: always()
+        run: |
+          Rscript -e 'dyn.load("lib/pizzarr/libs/x64/pizzarr.dll"); cat("DYN.LOAD OK\n")'; code=$?
+          printf 'exit=%d (0x%X)\n' $code $code
+          Rscript -e 'library(pizzarr, lib.loc = "lib"); cat("LIBRARY OK\n")'; code=$?
+          printf 'exit=%d (0x%X)\n' $code $code
+      - name: Backtrace
+        if: always()
+        run: |
+          export PATH="/c/rtools45/x86_64-w64-mingw32.static.posix/bin:/c/rtools45/usr/bin:/c/rtools45/mingw64/bin:$PATH"
+          which gdb || { echo "no gdb"; exit 0; }
+          rterm="$(Rscript -e 'cat(file.path(R.home("bin"), "Rterm.exe"))')"
+          gdb -batch -ex run -ex bt -ex 'info sharedlibrary' --args "$rterm" --vanilla -e 'dyn.load("lib/pizzarr/libs/x64/pizzarr.dll")' 2>&1 | tail -60
