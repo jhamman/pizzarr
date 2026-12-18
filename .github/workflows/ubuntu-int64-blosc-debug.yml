@@ -1,0 +1,47 @@
+# Temporary: reproduce the int64/uint64 blosc zeros seen on ubuntu-latest in pizzarr#197. Not for merging.
+on:
+  push:
+    branches: ['debug/**']
+name: ubuntu-int64-blosc-debug
+jobs:
+  repro:
+    runs-on: ubuntu-latest
+    env:
+      NOT_CRAN: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Runner
+        run: |
+          grep -m1 'model name' /proc/cpuinfo; nproc
+          grep -o -w -E 'avx2|avx512f|avx512bw|avx512vl|sse2' /proc/cpuinfo | sort | uniq -c
+          rustc --version
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: any::testthat
+      - name: Install (default features, as the failing job)
+        run: R CMD INSTALL . 2>&1 | grep -E 'Defaulting|Extra Cargo|DONE|ERROR'
+      - name: Icechunk tests x3, and a direct read
+        shell: Rscript {0}
+        run: |
+          library(testthat); library(pizzarr)
+          print(pizzarr_compiled_features())
+          for (i in 1:3) {
+            r <- as.data.frame(test_file("tests/testthat/test-icechunk.R", package = "pizzarr",
+                                         load_package = "installed", reporter = "silent"))
+            cat("run", i, "failed", sum(r$failed), "\n")
+          }
+          dir <- tempfile(); utils::unzip(system.file("extdata/fixtures/icechunk/icechunk.zip", package = "pizzarr"), exdir = dir)
+          store <- IcechunkStore$new(file.path(dir, "basic.icechunk"), branch = "main")
+          g <- zarr_open_group(store)
+          for (nm in c("int64_blosc", "uint64_blosc", "float64_blosc", "int64_zstd", "int32_blosc")) {
+            x <- tryCatch(g$get_item(nm)$get_item("...")$data, error = function(e) conditionMessage(e))
+            cat(nm, ":", head(as.vector(x), 8), "\n")
+          }
+          for (nt in c(1L, 4L)) {
+            pizzarr_config(nthreads = nt)
+            x <- g$get_item("int64_blosc")$get_item("...")$data
+            cat("nthreads", nt, "int64_blosc:", head(as.vector(x), 8), "\n")
+          }
